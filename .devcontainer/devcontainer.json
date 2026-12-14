@@ -1,0 +1,69 @@
+{
+  "name": "tabletop-dev",
+  "dockerComposeFile": "../compose.yaml",
+  "service": "dev",
+  "runServices": [
+    "dev"
+  ],
+  "workspaceFolder": "/tabletop",
+  "remoteUser": "mules",
+  "mounts": [
+    "source=claude-code-config-${devcontainerId},target=/claude,type=volume"
+  ],
+  "containerEnv": {
+    "CLAUDE_CONFIG_DIR": "/claude",
+    "DISABLE_AUTOUPDATER": "1"
+  },
+  "onCreateCommand": [
+    "bash",
+    "-c",
+    "sudo chown -R mules:mules /claude"
+  ],
+  "postCreateCommand": [
+    "bash",
+    "-c",
+    "cd /tabletop && source /tabletop/setup.bash && command -v pre-commit && pre-commit install-hooks"
+  ],
+  "postStartCommand": [
+    "bash",
+    "-c",
+    "sudo npm update -g @anthropic-ai/claude-code"
+  ],
+  "features": {
+    "ghcr.io/devcontainers/features/common-utils:2": {
+      "installZsh": false,
+      "upgradePackages": false
+    },
+    "ghcr.io/devcontainers/features/git-lfs:1": {},
+    "ghcr.io/devcontainers/features/github-cli:1": {},
+    "ghcr.io/devcontainers-extra/features/starship:1": {},
+    "ghcr.io/anthropics/devcontainer-features/claude-code:1": {},
+    "ghcr.io/EliiseS/devcontainer-features/bash-profile:1": {
+      "command": "source /tabletop/setup.bash",
+      "file": "/home/mules/.bashrc"
+    }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "ms-python.debugpy",
+        "mechatroner.rainbow-csv",
+        "charliermarsh.ruff",
+        "tamasfe.even-better-toml",
+        "redhat.vscode-yaml",
+        "ms-azuretools.vscode-docker",
+        "redhat.vscode-xml",
+        "bierner.markdown-mermaid",
+        "ms-vscode.cpptools-extension-pack",
+        "ms-vscode.cpptools-themes",
+        "ms-vscode.cmake-tools",
+        "ms-toolsai.jupyter",
+        "mads-hartmann.bash-ide-vscode",
+        "docker.docker",
+        "DavidAnson.vscode-markdownlint",
+        "benjamin-simmonds.pythoncpp-debug"
+      ]
+    }
+  }
+}

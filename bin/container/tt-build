@@ -1,0 +1,361 @@
+#!/usr/bin/env bash
+# Build TableTop components (runs in container)
+# Usage: tt-build <colcon|microros> [component options...]
+# Runs on: container
+# Environment: TABLETOP_DIR, COLCON_WS, UV_PROJECT_ENVIRONMENT
+# Logic: Dispatches on a required positional `component` argument to a dedicated
+#        build function. `colcon` builds the ROS 2 workspace, `microros` builds/
+#        uploads the Teensy firmware via PlatformIO.
+
+set -eo pipefail
+
+bin_dir=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
+source "$bin_dir/../../setup.bash"
+source "$bin_dir/../utils.sh"
+
+print_usage() {
+    cat <<EOF
+Usage: $0 <component> [options...]
+
+Components:
+  colcon     Build the ROS 2 workspace with colcon
+  microros   Build/upload the Teensy micro-controller firmware (PlatformIO)
+
+colcon options:
+  --build-debug          Build with debug symbols (default: release)
+  -c, --clean-tabletop   Clean tabletop packages before building
+  --clean-all            Clean the entire workspace before building
+  --clean-cmake          Clear CMake caches before building
+  -a, --all              Build all packages (tabletop + modules, e.g. moveit2)
+  -p, --packages-up-to   Build the given packages and their dependencies
+  -m, --only-modules     Build only external modules
+  -w, --workers <num>    Limit parallel workers (low-memory systems)
+  --clang                Use clang (default: gcc)
+  --linker <name>        Linker to use (default: mold)
+  -v, --verbose          Verbose build output
+
+microros options:
+  --clean                Clean the micro-ROS build directory first
+  --no-upload            Build only (no upload)
+  --compiledb            Generate compile_commands.json for IDE integration
+  --button-pin <pin>     Enable a temporary response input on this pin
+EOF
+}
+
+# === colcon: build the ROS 2 workspace =====================================
+build_colcon() {
+    builtin cd "$COLCON_WS"
+
+    # Parse arguments
+    local build_debug=false
+    local clean_tabletop=false
+    local clean_cmake=
+    local clean_all=false
+    local all=false
+    local packages_up_to=()
+    local only_modules=false
+    local workers=
+    local linker=mold
+    local clang=false
+    local verbose=false
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            -a|--all)
+                all=true
+                ;;
+            -p|--packages-up-to)
+                while [[ $# -gt 1 && $2 != -* ]]; do
+                    packages_up_to+=($2)
+                    shift
+                done
+                if [[ ${#packages_up_to[@]} -eq 0 ]]; then
+                    print_error "No packages provided with -p|--packages-up-to"
+                    print_usage
+                    exit 1
+                fi
+                ;;
+            -m|--only-modules)
+                only_modules=true
+                ;;
+            -c|--clean-tabletop)
+                clean_tabletop=true
+                ;;
+            --clean-cmake)
+                clean_cmake="--cmake-clean-cache"
+                ;;
+            --clean-all)
+                clean_all=true
+                ;;
+            --build-debug)
+                build_debug=true
+                ;;
+            -w|--workers)
+                if [[ $# -le 1  || $2 == -* ]]; then
+                    print_error "No workers provided with --workers"
+                    print_usage
+                    exit 1
+                fi
+                workers=$2
+                shift
+                ;;
+            --clang)
+                clang=true
+                ;;
+            --linker)
+                if [[ $# -le 1  || $2 == -* ]]; then
+                    print_error "No linker provided with --linker"
+                    print_usage
+                    exit 1
+                fi
+                linker=$2
+                shift
+                ;;
+            -v|--verbose)
+                verbose=true
+                ;;
+            -h|--help)
+                print_usage
+                exit 0
+                ;;
+            *)
+                print_error "Unknown argument $1"
+                print_usage
+                exit 1
+                ;;
+        esac
+        shift
+    done
+
+    # Select which packages to build based on flags (mutually exclusive options)
+    local base_paths="src/ros"
+    local package_selection=
+    if [[ $all = true ]]; then
+        # Build all packages in src/ros (both tabletop and modules)
+        if [[ ${#packages_up_to[@]} -gt 0  || $only_modules = true ]]; then
+            print_error "Cannot use --all with -p|--packages or -d|--only-modules"
+            print_usage
+            exit 1
+        fi
+    elif [[ $only_modules = true ]]; then
+        # Build only external dependencies in src/ros/modules (moveit2, etc.)
+        if [[ ${#packages_up_to[@]} -gt 0 ]]; then
+            print_error "Cannot use -p|--packages with -d|--only-modules"
+            print_usage
+            exit 1
+        fi
+        base_paths="src/ros/modules"
+        # from_paths="--from-paths $base_paths"
+    elif [[ ${#packages_up_to[@]} -gt 0 ]]; then
+        # Build only specified packages and their recursive dependencies
+        package_selection="--packages-up-to ${packages_up_to[@]}"
+    else
+        # Default: build only tabletop packages (most common case)
+        base_paths="src/ros/tabletop"
+        # skip_moveit_apt_removal="--skip-moveit-apt-removal"
+    fi
+
+    # Skip architecture-dependent packages (e.g., x86_64-only)
+    local packages_to_skip=("moveit_ros_tests")
+    # if [[ $(uname -m) != x86_64 ]]; then
+    #     packages_to_skip+=("mocap4r2_optitrack_driver")
+    # fi
+    local packages_skip="--packages-skip ${packages_to_skip[@]}"
+
+    # Clean workspace if requested
+    if [[ "$clean_all" == true ]]; then
+        tt-clean --all-colcon
+    elif [[ "$clean_tabletop" == true ]]; then
+        tt-clean --tabletop-colcon
+    fi
+
+    # Install Python dependencies with uv. Default to CPU PyTorch if the
+    # environment was not generated yet; CUDA/cuDNN requires explicit opt-in.
+    print_status "Installing python dependencies with uv"
+    local uv_extra="${UV_EXTRA:---extra cpu}"
+    local uv_extra_args=()
+    read -r -a uv_extra_args <<< "$uv_extra"
+    uv sync "${uv_extra_args[@]}"
+    source "$TABLETOP_DIR/$UV_PROJECT_ENVIRONMENT/bin/activate"
+
+    # Build ROS 2 packages with colcon
+
+    # Set CMake arguments (disable micro-agent features)
+    local cmake_args=("-DUAGENT_BUILD_EXECUTABLE=OFF" "-DUAGENT_P2P_PROFILE=OFF")
+
+    # Build mixins control compilation flags and toolchain (ccache, linker, compiler)
+    local mixins=()
+    mixins+=("build-testing-off" "ccache" "$linker")
+
+    if [[ $all = true ]]; then
+        rm -f "$TABLETOP_DIR/build/compile_commands.json"
+        mixins+=("compile-commands")
+    fi
+
+    # Select debug or release build
+    if [[ $build_debug = true ]]; then
+        mixins+=("debug")
+    else
+        mixins+=("release")
+    fi
+
+    # Optionally use clang compiler instead of gcc
+    if [[ $clang = true ]]; then
+        mixins+=("clang")
+    fi
+
+    # Set parallel workers if specified
+    local parallel_workers=
+    if [[ -n $workers ]]; then
+        # export MAKEFLAGS="-j$workers -l1"
+        parallel_workers="--parallel-workers $workers"
+    fi
+
+    # Enable verbose event handlers for build output
+    local event_handlers=
+    if [[ $verbose = true ]]; then
+        event_handlers="--event-handlers console_cohesion+"
+    fi
+
+    # Build ROS 2 packages
+    local command="colcon --log-base log/colcon build \
+--base-paths $base_paths \
+$packages_skip \
+$packages_skip_regex \
+$package_selection \
+--cmake-args "${cmake_args[@]}" \
+$clean_cmake \
+--mixin "${mixins[@]}" \
+$parallel_workers \
+--symlink-install \
+$event_handlers"
+
+
+    print_status "Building ROS 2 packages with command: $command"
+    $command
+    print_status "Successfully built ROS 2 packages!"
+}
+
+# === microros: build/upload the Teensy firmware ============================
+build_microros() {
+    # Default: build and upload teensy firmware with 2 retries on failure
+    local target_arg="--target upload"
+    local retries=2
+    local clean=
+    local button_pin=
+    local project_dirs=(
+        "$TABLETOP_DIR/src/microros/tabletop_teensy"
+    )
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --clean)
+                clean=true
+                ;;
+            --no-upload)
+                # Build only (no upload); 1 retry
+                unset target_arg
+                retries=1
+                ;;
+            --compiledb)
+                # Generate compile_commands.json for IDE integration; 1 retry
+                target_arg="--target compiledb"
+                retries=1
+                ;;
+            --button-pin)
+                if [[ $# -le 1 || ! $2 =~ ^[0-9]+$ ]]; then
+                    print_error "--button-pin requires a non-negative integer"
+                    print_usage
+                    exit 1
+                fi
+                button_pin=$2
+                shift
+                ;;
+            -h|--help)
+                print_usage
+                exit 0
+                ;;
+            *)
+                print_error "Error: Unknown argument '$1'"
+                print_usage
+                exit 1
+                ;;
+        esac
+        shift
+    done
+
+    # Build each selected project with retries on upload failures
+    local project_dir
+    for project_dir in "${project_dirs[@]}"; do
+        builtin cd "$project_dir"
+
+        if [[ "$clean" = true ]]; then
+            print_status "Cleaning microros build directory"
+            # rm -rf .pio
+            pio run --target clean_microros
+        fi
+
+        print_status "Building MicroROS at $project_dir"
+        if [[ -n $button_pin ]]; then
+            print_status "Using temporary button input pin $button_pin"
+            if [[ $button_pin == 36 ]]; then
+                print_warning "Pin 36 normally carries left-arm lock feedback; this temporary firmware forces that feedback to unlocked"
+            elif [[ $button_pin == 39 ]]; then
+                print_warning "Pin 39 normally carries right-arm lock feedback; this temporary firmware forces that feedback to unlocked"
+            fi
+        fi
+
+        run_microros_build() {
+            if [[ -n $button_pin ]]; then
+                PLATFORMIO_BUILD_FLAGS="-DBUTTON_STATE_PIN=$button_pin" \
+                    pio run $target_arg
+            else
+                pio run $target_arg
+            fi
+        }
+
+        local i=0
+        # Retry loop: attempt build/upload up to $retries times on failure
+        while (( i < retries )) && ! run_microros_build; do
+            i=$((i + 1))
+            if (( i >= retries )); then
+                print_error "Build failed $i times, aborting"
+                exit 1
+            fi
+
+            if [[ -n $target_arg ]]; then
+                print_status "Build failed, retrying..."
+                sleep 1
+            else
+                print_error "Build failed, aborting"
+                exit 1
+            fi
+        done
+    done
+}
+
+
+# === dispatch on the required positional component =========================
+if [[ $# -lt 1 ]]; then
+    print_error "Missing required component argument"
+    print_usage
+    exit 1
+fi
+
+component=$1
+shift
+case $component in
+    colcon)
+        build_colcon "$@"
+        ;;
+    microros)
+        build_microros "$@"
+        ;;
+    -h|--help)
+        print_usage
+        exit 0
+        ;;
+    *)
+        print_error "Unknown component '$component'"
+        print_usage
+        exit 1
+        ;;
+esac

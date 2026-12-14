@@ -1,0 +1,12 @@
+# Control the smartglass: an electronically switchable glass pane positioned
+# in front of the subject, driven by SMARTGLASS_CONTROL_PIN.
+# Served by: teensy node (firmware, service ~/set_smartglass) / mock_teensy node.
+# Called by: TeensyInterface.set_smartglass() (interfaces/teensy.py).
+
+# --- Request ---
+bool reveal                           # True makes the pane transparent; False makes it translucent/opaque
+builtin_interfaces/Duration duration # Zero changes state normally; positive changes it temporarily, then restores the prior state
+---
+# --- Response ---
+bool success    # True when accepted; False for an invalid negative duration
+string message  # Human-readable confirmation (e.g. "Smartglass revealed" or "Smartglass occluded")
