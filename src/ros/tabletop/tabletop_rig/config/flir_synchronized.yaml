@@ -1,0 +1,168 @@
+# Configuration for the spinnaker_synchronized_camera_driver.
+#
+# All cameras are externally triggered by a shared hardware sync pulse on
+# `common.trigger_source`. The live driver's identical timestamp is a host
+# arrival estimate, not proof the exposures shared a trigger. Each
+# camera has its own master exposure controller that regulates exposure_time
+# and gain individually based on the camera's brightness — useful when
+# cameras view the scene from different angles / lighting.
+
+cameras:
+  - left_front_top_cam
+  - left_back_top_cam
+  - left_bottom_cam
+  - right_front_top_cam
+  - right_back_top_cam
+  - right_bottom_cam
+
+camera_types:
+  left_front_top_cam: blackfly_s
+  left_back_top_cam: blackfly_s
+  left_bottom_cam: blackfly_s
+  right_front_top_cam: blackfly_s
+  right_back_top_cam: blackfly_s
+  right_bottom_cam: blackfly_s
+
+# Shared camera parameters. Merged with the per-camera entry in `camera_params`
+# (per-camera values win). Keys here become `{cam_name}.{key}` for the
+# SynchronizedCameraDriver.
+camera_params_common:
+  camera_type: blackfly_s
+
+  #
+  # Camera node params
+  #
+
+  debug: false
+  dump_node_map: false
+  adjust_timestamp: true
+  # Required so the master exposure controller can react to scene brightness.
+  compute_brightness: true
+  # Acquisition must not depend on transient DDS subscriber discovery.
+  connect_while_subscribed: false
+  image_queue_size: 10
+  archive_frames: true
+  archive_jpeg_quality: 80
+  buffer_queue_size: 10
+  metadata_queue_size: 512
+  acquisition_timeout: 5.0
+  # factory_reset: true
+  # device_reset: true
+  # device_reset_timeout: 3.0
+
+  #
+  # Camera feature set
+  #
+
+  # User set (loads default camera params)
+  user_set_selector: Default
+  user_set_load: "Yes"
+
+  # Acquisition control
+  acquisition_mode: Continuous
+  # When trigger_mode is On, the camera exposes once per pulse and the
+  # internal frame-rate generator is ignored. Disabling here avoids
+  # confusing camera state if the pulse stops.
+  frame_rate_enable: false
+  # Hardware exposure trigger
+  # Use Line0 as the external sync pulse input
+  trigger_selector: FrameStart
+  trigger_mode: "On"
+  trigger_source: Line0
+  trigger_overlap: ReadOut
+  trigger_activation: RisingEdge
+  # Exposure/gain control (on-camera exposure controller)
+  gain_auto: Continuous
+  exposure_auto: Continuous
+  exposure_mode: Timed
+  auto_exposure_min_time: 100
+  auto_exposure_max_time: 5000
+  auto_exposure_min_gain: 0
+  auto_exposure_max_gain: 18
+  # Exposure/gain control (on-host exposure controller)
+
+  # Image format control
+  pixel_format: BayerRG8
+  image_width: 1920
+  image_height: 1200
+
+  # Chunk data — FrameID is a per-camera counter used to detect gaps; it is
+  # not a global key for matching equal IDs across cameras. The shared time
+  # estimator groups frames using callback host times. See the hardware guide
+  # for offline alignment caveats.
+  # Configure Line3 on every camera. This does not establish physical wiring:
+  # verify multiple jittered TTL edges on each participating camera. The chunk
+  # samples Line3 at exposure end; Line0 remains the separate 120 Hz trigger.
+  line3_selector: Line3
+  line3_linemode: Input
+  chunk_mode_active: true
+  chunk_selector_frame_id: FrameID
+  chunk_enable_frame_id: true
+  chunk_selector_exposure_time: ExposureTime
+  chunk_enable_exposure_time: true
+  chunk_selector_gain: Gain
+  chunk_enable_gain: true
+  chunk_selector_timestamp: Timestamp
+  chunk_enable_timestamp: true
+  chunk_selector_line_status: ExposureEndLineStatusAll
+  chunk_enable_line_status: true
+
+# Per-camera params
+camera_params:
+  left_front_top_cam:
+    serial_number: "23240397"
+  left_back_top_cam:
+    serial_number: "22442796"
+  left_bottom_cam:
+    serial_number: "23240395"
+  right_front_top_cam:
+    serial_number: "23240393"
+  right_back_top_cam:
+    serial_number: "22157020"
+  right_bottom_cam:
+    serial_number: "22442797"
+
+# Whether or not to use exposure controllers
+enable_exposure_controllers: false
+
+# Shared parameters for each camera's exposure controller
+exposure_controller_params_common:
+  type: master
+  brightness_target: 120 # 0..255
+  brightness_tolerance: 20 # update only when |err| exceeds this
+  # max_exposure_time MUST be < trigger period (1/trigger_hz)
+  max_exposure_time: 7000 # usec
+  min_exposure_time: 1000 # usec
+  max_gain: 29.9
+  gain_priority: false
+
+# Camera parameters to override if 'enable_exposure_controllers'
+# is set to true
+exposure_controller_camera_param_overrides:
+  # gain & exposure are regulated by the master exposure controller, so both
+  # auto modes are turned Off and the controller writes the values directly.
+  gain_auto: "Off"
+  exposure_auto: "Off"
+  exposure_mode: Timed
+  exposure_time: 4000
+
+# Tf publisher pose transformations
+camera_poses:
+  left_front_top_cam:
+    position: [0.6, 0.3, 1.3]
+    rpy: [3.1416, 0.0, -1.5707]
+  left_back_top_cam:
+    position: [0.5, 0.5, 1.3]
+    rpy: [3.1416, 0.0, -1.5707]
+  left_bottom_cam:
+    position: [0.3, 0.3, 0.3]
+    rpy: [-1.5707, 0.0, -1.5707]
+  right_front_top_cam:
+    position: [1.3, 0.3, 1.3]
+    rpy: [3.1416, 0.0, -1.5707]
+  right_back_top_cam:
+    position: [1.4, 0.5, 1.2]
+    rpy: [3.1416, 0.0, -1.5707]
+  right_bottom_cam:
+    position: [1.2, 0.3, 0.3]
+    rpy: [-1.5707, 0.0, -1.5707]

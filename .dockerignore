@@ -1,0 +1,5 @@
+*
+!src/ros/**/package.xml
+!docker/ros/entrypoint.sh
+!docker/ros/user-entrypoint.sh
+!docker/ros/fix-uid-gid.sh

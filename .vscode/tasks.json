@@ -1,0 +1,25 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "type": "shell",
+      "label": "debug_tasks",
+      "command": "ros2 launch tabletop_tasks tasks.launch.py clear_cache:=true debug_commander:=true",
+      "problemMatcher": [],
+      "group": {
+        "kind": "test",
+        "isDefault": false
+      }
+    },
+    {
+      "type": "shell",
+      "label": "launch_tasks",
+      "command": "ros2 launch tabletop_tasks tasks.launch.py clear_cache:=true",
+      "problemMatcher": [],
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      }
+    }
+  ]
+}
